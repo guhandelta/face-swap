@@ -15,12 +15,15 @@ Everything happens in a crop around the face, so large photos stay fast.
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
 
 from .face_models import FaceParser, Occluder, Restorer, ffhq_matrix
+
+log = logging.getLogger("fastswap")
 
 BLEND_MODES = ("feather", "poisson")
 
@@ -109,6 +112,8 @@ def restore(r: Region, restorer: Restorer, strength: float) -> None:
 
 
 # ---------------------------------------------------------------- mask
+MIN_MODEL_COVERAGE = 0.6  # a mask model covering less of the face outline than this is distrusted
+
 def _hull_mask(r: Region) -> np.ndarray:
     mask = np.zeros(r.crop.shape[:2], np.uint8)
     if r.landmarks is not None:
@@ -125,24 +130,36 @@ def _hull_mask(r: Region) -> np.ndarray:
 
 
 def face_mask(r: Region, helpers: Helpers) -> np.ndarray:
-    """Soft-edged 0..1 mask of where the new face should show."""
-    use_parser = helpers.parser is not None and helpers.parser.available
-    use_occluder = helpers.occluder is not None and helpers.occluder.available
-    if use_parser or use_occluder:
+    """Soft-edged 0..1 mask of where the new face should show.
+
+    The face parser and the occluder model each say where the face is. If one of them
+    fails on a photo (odd angle, strong shadow, heavy blur) it can wipe out most of the
+    face and leave only fragments such as the eyes or the jawline, which looks like a
+    partial swap. So each model is checked against the landmark hull and ignored when
+    it covers too little of it."""
+    hull = _hull_mask(r)
+    hull_area = max(float(hull.sum()), 1.0)
+    models = [(n, m) for n, m in (("face parser", helpers.parser), ("occluder", helpers.occluder))
+              if m is not None and m.available]
+    used_parser = False
+    mask = np.ones_like(hull)
+    if models:
         A = ffhq_matrix(r.kps)
         aligned_target = _to_aligned(r.crop, A)
-        m = np.ones((512, 512), np.float32)
-        if use_parser:
-            m *= helpers.parser(aligned_target)
-        if use_occluder:
-            m *= helpers.occluder(aligned_target)
-        mask = _from_aligned(m, A, r.crop.shape).clip(0, 1)
-        if not use_parser:
-            mask *= _hull_mask(r)
-    else:
-        mask = _hull_mask(r)
+        for name, model in models:
+            m = _from_aligned(model(aligned_target), A, r.crop.shape).clip(0, 1)
+            coverage = float(((m > 0.5) * hull).sum()) / hull_area
+            if coverage < MIN_MODEL_COVERAGE:
+                log.warning("%s covers only %.0f%% of the face outline, ignoring it for this face", name, coverage * 100)
+                continue
+            used_parser |= model is helpers.parser
+            mask = mask * m
+    if not used_parser:
+        mask = mask * hull
     # Clean up small specks, then stay inside the generated area.
     mask = cv2.morphologyEx((mask > 0.5).astype(np.uint8), cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    if float((mask * hull).sum()) / hull_area < MIN_MODEL_COVERAGE:
+        mask = (hull > 0.5).astype(np.uint8)  # still too fragmentary: use the plain outline
     return (mask * (r.valid > 0)).astype(np.float32)
 
 

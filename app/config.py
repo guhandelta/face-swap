@@ -15,6 +15,11 @@ def _providers() -> list[str]:
     try:
         import onnxruntime as ort
 
+        if hasattr(ort, "preload_dlls"):  # onnxruntime-gpu >= 1.21: use CUDA/cuDNN from pip packages
+            try:
+                ort.preload_dlls()
+            except Exception:
+                pass
         available = ort.get_available_providers()
     except Exception:  # pragma: no cover - onnxruntime missing
         available = []

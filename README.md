@@ -55,6 +55,40 @@ curl -F source=@me.jpg -F target=@group.jpg -F consent=true -F target_face_index
 
 Errors: 400 bad upload or missing consent, 413 too large, 422 no face / bad index, 503 models missing.
 
+## Head swap mode (generative, optional)
+
+Face swap only replaces the inner face, so the target's hair, beard and head shape stay. **Head swap** redraws the whole head (hair, beard, head shape) of one person in the target scene as the source person, lit by that scene. It uses FLUX.1 Kontext [dev], an image-editing model, running in [ComfyUI](https://github.com/comfyanonymous/ComfyUI):
+
+1. Fast Swap cuts a square around the target's head and builds a mask of the head (face parsing, grown so a different hairstyle fits).
+2. ComfyUI gets that crop plus a crop of the source head and redraws the head (`app/generative.py`).
+3. Fast Swap re-aligns the result to the original crop, pastes it back inside the mask, then (with **identity lock**, on by default) runs the regular face swap over the new head so the likeness is exact.
+
+Needs an NVIDIA GPU with 12 GB+ memory (tested settings target 16 GB) and ~25 GB disk. Roughly 1 to 3 minutes per image on an RTX 2000 Ada.
+
+### Windows setup (e.g. Shadow PC)
+```powershell
+# in the fast-swap folder, after installing Python 3.12 and Git:
+#   winget install -e --id Python.Python.3.12
+#   winget install -e --id Git.Git
+powershell -ExecutionPolicy Bypass -File windows\setup.ps1
+windows\start_comfy.bat        # leave running
+windows\start_fastswap.bat     # then open http://127.0.0.1:8000 and pick "Head swap"
+```
+`setup.ps1` installs Fast Swap with GPU ONNX Runtime, ComfyUI + ComfyUI-GGUF with PyTorch (CUDA), and downloads the Kontext Q5 GGUF model, text encoders and VAE. It can be re-run safely.
+
+### Settings
+| Variable | Default | |
+|---|---|---|
+| `FASTSWAP_HEAD_BACKEND` | (off) | `comfy-kontext` turns head swap on |
+| `FASTSWAP_COMFY_URL` | `http://127.0.0.1:8188` | ComfyUI can also run on another machine |
+| `FASTSWAP_KONTEXT_UNET` | `flux1-kontext-dev-Q5_K_M.gguf` | any Kontext GGUF or `.safetensors` in `ComfyUI/models/unet` (Q4 for 12 GB cards, Q8 for 24 GB) |
+| `FASTSWAP_KONTEXT_T5` / `_CLIP` / `_VAE` | `t5xxl_fp8_e4m3fn_scaled.safetensors` / `clip_l.safetensors` / `ae.safetensors` | |
+| `FASTSWAP_COMFY_TIMEOUT` | `900` | seconds |
+
+API: `POST /api/headswap` with `source`, `target`, `consent=true`, optional `source_face_index`, `target_face_index` (one face), `prompt` (e.g. "short curly black hair and a trimmed beard"), `steps` (24), `guidance` (2.5), `seed`, `identity_lock` (true), `output_format`.
+
+Tips: results vary by seed, so try a few and reuse the seed you like. Describing the source's hair and beard in `prompt` helps. FLUX.1 Kontext [dev] is **non-commercial** (FLUX.1 [dev] Non-Commercial License).
+
 ## Configuration (environment variables)
 
 | Variable | Default | |
@@ -86,6 +120,7 @@ The download script fetches all weights from the FaceFusion assets mirror on Git
 | RestoreFormer++ (`--extras`) | detail restore | check the RestoreFormer repo's terms before commercial use |
 | BiSeNet face parsing | mask | MIT |
 | XSeg (DeepFaceLab) | occlusion mask | GPL-3.0 |
+| FLUX.1 Kontext [dev] (head swap, optional) | generative head redraw | **FLUX.1 [dev] Non-Commercial License** |
 
 A commercial app (including a paid Android app) needs an InsightFace commercial licence or a different swap model, and GFPGAN instead of CodeFormer.
 

@@ -33,7 +33,21 @@
     </div>
   </section>
 
-  <section class="controls">
+  <section class="controls mode">
+    <label><input type="radio" name="mode" value="face" checked> Face swap (fast)</label>
+    <label><input type="radio" name="mode" value="head"> Head swap: hair, beard &amp; head shape (generative, slow)</label>
+  </section>
+
+  <section class="controls head-only" hidden>
+    <label class="wide">Describe the source (optional)
+      <input type="text" id="prompt" maxlength="300" placeholder="e.g. short curly black hair and a trimmed beard with a moustache">
+    </label>
+    <label>Steps <input type="number" id="steps" value="24" min="8" max="50"></label>
+    <label>Seed <input type="number" id="seed" placeholder="random"></label>
+    <label><input type="checkbox" id="idlock" checked> Lock likeness with face swap</label>
+  </section>
+
+  <section class="controls face-only">
     <label>Quality
       <select id="res">
         <option value="128">Fast (128 px)</option>

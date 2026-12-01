@@ -38,9 +38,15 @@ PARSER_FACE_CLASSES = {
 }  # glasses (6), ears, hair, hat, neck, hands (background) are kept from the target
 
 
-def ffhq_matrix(kps: np.ndarray, size: int = 512) -> np.ndarray:
-    """Similarity transform mapping image coordinates -> aligned FFHQ crop."""
-    M, _ = cv2.estimateAffinePartial2D(kps.astype(np.float32), FFHQ_5PT * size, method=cv2.LMEDS)
+# Whole head: face parts + ears, earrings, hair, hat (neck/clothes excluded).
+PARSER_HEAD_CLASSES = (*PARSER_FACE_CLASSES.values(), 6, 7, 8, 9, 17, 18)
+
+
+def ffhq_matrix(kps: np.ndarray, size: int = 512, zoom: float = 1.0) -> np.ndarray:
+    """Similarity transform mapping image coordinates -> aligned FFHQ crop.
+    zoom < 1 zooms out (e.g. 0.6 fits the whole head and hair)."""
+    tpl = (FFHQ_5PT - 0.5) * zoom + 0.5
+    M, _ = cv2.estimateAffinePartial2D(kps.astype(np.float32), tpl * size, method=cv2.LMEDS)
     return M
 
 
@@ -93,12 +99,16 @@ class FaceParser(_OnnxModel):
     MEAN = np.array([0.485, 0.456, 0.406], np.float32)
     STD = np.array([0.229, 0.224, 0.225], np.float32)
 
-    def __call__(self, aligned_bgr: np.ndarray) -> np.ndarray:
-        """Returns a 0..1 float mask of the face parts in the aligned crop."""
+    def labels(self, aligned_bgr: np.ndarray) -> np.ndarray:
+        """Per-pixel CelebAMask-HQ class ids (512x512)."""
         x = cv2.resize(aligned_bgr, (512, 512))[:, :, ::-1].astype(np.float32) / 255.0
         x = ((x - self.MEAN) / self.STD).transpose(2, 0, 1)[None]
-        labels = self.session.run(None, {"input": x})[0][0].argmax(0)
-        mask = np.isin(labels, list(PARSER_FACE_CLASSES.values())).astype(np.float32)
+        return self.session.run(None, {"input": x})[0][0].argmax(0)
+
+    def __call__(self, aligned_bgr: np.ndarray, classes=None) -> np.ndarray:
+        """Returns a 0..1 float mask of the given classes (default: inner face parts)."""
+        classes = list(PARSER_FACE_CLASSES.values()) if classes is None else list(classes)
+        mask = np.isin(self.labels(aligned_bgr), classes).astype(np.float32)
         return cv2.resize(mask, aligned_bgr.shape[1::-1])
 
 

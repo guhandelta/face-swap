@@ -8,11 +8,13 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .config import settings
 from .blend import BlendOptions
+from .generative import get_backend
+from .headswap import HeadSwapOptions, HeadSwapper
 from .swapper import FaceSwapper, SwapError, SwapOptions, decode_image, encode_image
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -24,6 +26,10 @@ _swapper = FaceSwapper(settings)
 
 def get_swapper() -> FaceSwapper:
     return _swapper
+
+
+def get_headswapper() -> HeadSwapper:
+    return HeadSwapper(_swapper, get_backend())
 
 
 @asynccontextmanager
@@ -38,6 +44,13 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Fast Swap", version="0.1.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+@app.exception_handler(Exception)
+async def unexpected_error(request, exc: Exception):
+    """Log the full traceback, and give the page a readable message instead of a bare 500."""
+    log.exception("Unhandled error on %s", request.url.path)
+    return JSONResponse(status_code=500, content={"detail": f"Server error: {type(exc).__name__}: {exc}"})
 
 
 async def _read(upload: UploadFile, label: str) -> bytes:
@@ -69,6 +82,8 @@ def health(swapper: FaceSwapper = Depends(get_swapper)):
         "models_loaded": swapper.ready,
         "restorers": swapper.available_restorers,
         "masks": swapper.masks_available,
+        "head_swap": {"backend": getattr(get_backend(), "name", None),
+                      "available": bool(get_backend() and get_backend().available)},
         "providers": settings.providers,
     }
 
@@ -134,6 +149,47 @@ async def swap(
     except SwapError as exc:
         raise HTTPException(422, str(exc)) from exc
     except FileNotFoundError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    media = "image/jpeg" if output_format in ("jpg", "jpeg") else "image/png"
+    return Response(
+        encode_image(result.image, output_format),
+        media_type=media,
+        headers={"X-FastSwap-Warnings": json.dumps(result.warnings, ensure_ascii=True)},
+    )
+
+
+@app.post(
+    "/api/headswap",
+    responses={200: {"content": {"image/png": {}, "image/jpeg": {}}}},
+    response_class=Response,
+)
+async def headswap(
+    source: UploadFile = File(..., description="Photo of the person whose head to use"),
+    target: UploadFile = File(..., description="Scene to put them in"),
+    source_face_index: int = Form(0),
+    target_face_index: int = Form(0, description="Which face in the target to replace (one at a time)"),
+    prompt: str = Form("", max_length=300, description="Optional, e.g. 'short curly black hair and a trimmed beard'"),
+    steps: int = Form(24, ge=8, le=50),
+    guidance: float = Form(2.5, ge=1.0, le=6.0),
+    seed: int | None = Form(None, description="Leave empty for a random result; reuse a seed to repeat one"),
+    identity_lock: bool = Form(True, description="Run the face swap over the new head for an exact likeness"),
+    output_format: str = Form("png", pattern="^(png|jpg|jpeg)$"),
+    consent: bool = Form(False, description="Confirms everyone pictured agreed to this use"),
+    heads: HeadSwapper = Depends(get_headswapper),
+):
+    if not consent:
+        raise HTTPException(400, "Please confirm you have consent from the people in both images.")
+    src = _decode(await _read(source, "source"), "source")
+    tgt = _decode(await _read(target, "target"), "target")
+    opts = HeadSwapOptions(
+        source_index=source_face_index, target_index=target_face_index, prompt=prompt,
+        steps=steps, guidance=guidance, seed=seed, identity_lock=identity_lock,
+    )
+    try:
+        result = await run_in_threadpool(heads.swap, src, tgt, opts)
+    except SwapError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except (RuntimeError, OSError) as exc:  # generative backend problems (not running, timeouts, OOM...)
         raise HTTPException(503, str(exc)) from exc
     media = "image/jpeg" if output_format in ("jpg", "jpeg") else "image/png"
     return Response(
