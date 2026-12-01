@@ -1,106 +1,120 @@
-"""API tests that run without model weights, using a stand-in swapper."""
+"""ASGI tests for virtual staging uploads and responses."""
+import asyncio
 import io
-import json
+import unittest
+from unittest.mock import patch
 
-import cv2
-import numpy as np
-import pytest
-from fastapi.testclient import TestClient
 from PIL import Image
 
-from app.main import app, get_swapper
-from app.swapper import DetectedFace, SwapError, SwapResult
+from app.config import Settings
+from app.main import app, get_engine, health, index, styles
+from app.staging import StagingError
 
 
-class FakeSwapper:
-    ready = True
-    available_restorers = []
-    masks_available = {"face_parser": False, "occluder": False}
-
-    def load(self):
-        pass
-
-    def detect(self, img):
-        return [DetectedFace(0, [10, 10, 50, 50], 0.99, "F", 30, [0.0, 5.0, 0.0])]
-
-    def swap(self, source, target, opts):
-        if opts.target_index > 0:
-            raise SwapError("Target face index out of range (found 1).")
-        if opts.restorer not in ("auto", "none", "codeformer", "gfpgan", "gpen_1024", "gpen_512", "restoreformer"):
-            raise SwapError("bad restorer")
-        out = target.copy()
-        out[10:50, 10:50] = source[10:50, 10:50]
-        return SwapResult(out, ["a hint"])
+def png(size=(160, 120)):
+    out = io.BytesIO()
+    Image.new("RGB", size, (100, 110, 120)).save(out, format="PNG")
+    return out.getvalue()
 
 
-def png(color) -> bytes:
-    img = np.full((64, 64, 3), color, dtype=np.uint8)
-    return cv2.imencode(".png", img)[1].tobytes()
+async def request(path, fields=None, files=None):
+    boundary = b"test-boundary"
+    parts = []
+    for name, value in (fields or {}).items():
+        parts.append(b"--" + boundary + b"\r\nContent-Disposition: form-data; name=\"" + name.encode()
+                     + b"\"\r\n\r\n" + str(value).encode() + b"\r\n")
+    for name, data in (files or {}).items():
+        parts.append(b"--" + boundary + b"\r\nContent-Disposition: form-data; name=\"" + name.encode()
+                     + b"\"; filename=\"room.png\"\r\nContent-Type: image/png\r\n\r\n" + data + b"\r\n")
+    body = b"".join(parts) + b"--" + boundary + b"--\r\n" if fields is not None or files is not None else b""
+    headers = [(b"host", b"testserver")]
+    if body:
+        headers.append((b"content-type", b"multipart/form-data; boundary=" + boundary))
+    scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+             "method": "POST" if path == "/api/stage" else "GET", "scheme": "http",
+             "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+             "headers": headers, "client": ("127.0.0.1", 1), "server": ("127.0.0.1", 80)}
+    sent = []
+    delivered = False
+
+    async def receive():
+        nonlocal delivered
+        if not delivered:
+            delivered = True
+            return {"type": "http.request", "body": body, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    async def send(message): sent.append(message)
+    await app(scope, receive, send)
+    status_message = next(m for m in sent if m["type"] == "http.response.start")
+    payload = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
+    return status_message["status"], dict(status_message["headers"]), payload
 
 
-@pytest.fixture
-def client():
-    app.dependency_overrides[get_swapper] = lambda: FakeSwapper()
-    with TestClient(app) as c:
-        yield c
-    app.dependency_overrides.clear()
+class FakeEngine:
+    dependencies_available = True
+    loaded = True
+    error = None
+    last = None
+
+    def stage(self, room, reference, mask, options):
+        self.last = (room, reference, mask, options)
+        if self.error:
+            raise StagingError(self.error)
+        return room
 
 
-def files():
-    return {"source": ("s.png", png(255), "image/png"), "target": ("t.png", png(0), "image/png")}
+class ApiTests(unittest.TestCase):
+    def setUp(self):
+        self.engine = FakeEngine()
+        app.dependency_overrides[get_engine] = lambda: self.engine
+
+    def tearDown(self):
+        app.dependency_overrides.clear()
+
+    def call(self, path, **kwargs):
+        return asyncio.run(request(path, **kwargs))
+
+    def test_read_only_routes(self):
+        self.assertIsNotNone(get_engine())
+        self.assertEqual(index().path.name, "index.html")
+        self.assertIn("modern", styles()["styles"])
+        self.assertEqual(self.call("/health")[0], 200)
+        self.engine.loaded = False
+        self.assertEqual(health(self.engine)["status"], "setup_required")
+        self.assertEqual(self.call("/api/styles")[0], 200)
+
+    def test_staging_with_two_inputs_and_mask(self):
+        status, headers, data = self.call("/api/stage", fields={"style": "coastal", "seed": 9},
+                                          files={"room": png(), "reference": png((40, 40)), "mask": png()})
+        self.assertEqual(status, 200)
+        self.assertEqual(headers[b"content-type"], b"image/png")
+        self.assertEqual(self.engine.last[1].size, (40, 40))
+        self.assertEqual(self.engine.last[3].style, "coastal")
+        with Image.open(io.BytesIO(data)) as result:
+            self.assertIn("Virtually staged", result.info["Description"])
+
+    def test_staging_without_optional_inputs(self):
+        status, _, _ = self.call("/api/stage", files={"room": png()})
+        self.assertEqual(status, 200)
+        self.assertIsNone(self.engine.last[1])
+        self.assertIsNone(self.engine.last[2])
+
+    def test_upload_and_option_errors(self):
+        self.assertEqual(self.call("/api/stage", files={"room": b""})[0], 400)
+        self.assertEqual(self.call("/api/stage", files={"room": b"bad"})[0], 400)
+        self.assertEqual(self.call("/api/stage", files={"room": png()}, fields={"style": "bad"})[0], 422)
+        self.assertEqual(self.call("/api/stage", files={"room": png()}, fields={"strength": 2})[0], 422)
+        with patch("app.main.settings", Settings(max_upload_mb=.00001)):
+            self.assertEqual(self.call("/api/stage", files={"room": png()})[0], 413)
+
+    def test_model_and_mask_failures(self):
+        for message, expected in (("AI dependencies are missing", 503),
+                                  ("Could not load staging models", 503),
+                                  ("The placement mask must match", 422)):
+            self.engine.error = message
+            self.assertEqual(self.call("/api/stage", files={"room": png()})[0], expected)
 
 
-def test_index(client):
-    r = client.get("/")
-    assert r.status_code == 200 and "Fast Swap" in r.text
-
-
-def test_health(client):
-    h = client.get("/health").json()
-    assert h["models_loaded"] is True and h["restorers"] == []
-
-
-def test_detect(client):
-    r = client.post("/api/detect", files={"image": ("a.png", png(128), "image/png")})
-    assert r.status_code == 200
-    face = r.json()["faces"][0]
-    assert face["bbox"] == [10, 10, 50, 50] and face["pose"] == [0.0, 5.0, 0.0]
-
-
-def test_swap_requires_consent(client):
-    assert client.post("/api/swap", files=files()).status_code == 400
-
-
-def test_swap_returns_image_and_warnings(client):
-    r = client.post("/api/swap", files=files(), data={"consent": "true"})
-    assert r.status_code == 200 and r.headers["content-type"] == "image/png"
-    assert json.loads(r.headers["x-fastswap-warnings"]) == ["a hint"]
-    out = cv2.imdecode(np.frombuffer(r.content, np.uint8), cv2.IMREAD_COLOR)
-    assert out[20, 20].tolist() == [255, 255, 255] and out[60, 60].tolist() == [0, 0, 0]
-
-
-def test_png_is_labelled_as_edited(client):
-    r = client.post("/api/swap", files=files(), data={"consent": "true"})
-    assert "AI-edited" in Image.open(io.BytesIO(r.content)).info["Description"]
-
-
-def test_jpeg_is_labelled_as_edited(client):
-    r = client.post("/api/swap", files=files(), data={"consent": "true", "output_format": "jpg"})
-    assert r.headers["content-type"] == "image/jpeg"
-    assert "AI-edited" in Image.open(io.BytesIO(r.content)).getexif()[0x010E]
-
-
-def test_bad_index_is_422(client):
-    r = client.post("/api/swap", files=files(), data={"consent": "true", "target_face_index": "3"})
-    assert r.status_code == 422
-
-
-def test_bad_options_are_422(client):
-    for data in ({"blend_mode": "nope"}, {"restorer": "magic"}, {"lighting": "2"}):
-        r = client.post("/api/swap", files=files(), data={"consent": "true", **data})
-        assert r.status_code == 422, data
-
-
-def test_garbage_upload_is_400(client):
-    r = client.post("/api/detect", files={"image": ("a.png", b"not an image", "image/png")})
-    assert r.status_code == 400
+if __name__ == "__main__":
+    unittest.main()

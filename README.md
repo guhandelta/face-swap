@@ -1,99 +1,58 @@
-# Fast Swap
+# Virtual Staging
 
-A FastAPI app that puts the face from one photo onto the faces in another, with a small drag-and-drop web UI.
+This branch turns the image-processing app into a virtual staging service. Upload an empty room and choose a style; optionally upload a furniture reference image and a black-and-white placement mask. The API returns a PNG labeled as virtually staged.
 
-**Pipeline** (each step can be switched off):
+It uses Stable Diffusion 1.5 with a depth ControlNet, a DPT depth map, masked inpainting, and an IP-Adapter when a reference image is supplied. The room outside the placement mask is copied from the original photo pixel for pixel. The default mask covers a lower central area; use a custom mask when windows or fixed architectural features overlap that area. Model output inside the mask can still make design mistakes and requires visual review.
 
-1. **Detect** faces, 106 landmarks and head pose (InsightFace `buffalo_l`).
-2. **Swap** with `inswapper_128`. At 256/512 px "quality" the model runs on 4/16 sub-pixel-shifted samples of the face and the outputs are interleaved, giving a genuinely higher-resolution face instead of an upscaled 128 px one.
-3. **Restore detail** with CodeFormer, GFPGAN, GPEN or RestoreFormer++ (ONNX, no PyTorch).
-4. **Mask** with face parsing (BiSeNet) and occlusion detection (XSeg), so hair, glasses, ears, hands and objects in front of the face stay from the original photo.
-5. **Match** the original photo: skin tone (LAB statistics), lighting and shadows (the target's large-scale shading is transferred while the new face keeps its fine detail), focus (blurred to the photo's sharpness), and grain. Black-and-white and sepia photos get a matching monochrome face.
-6. **Blend** with a feathered edge or Poisson blending.
-7. **Label** the output file as AI-edited in its metadata (PNG text/XMP or JPEG EXIF/XMP, using the IPTC "composite with trained algorithmic media" tag). The image pixels aren't marked.
+## Setup
 
-The API also returns quality hints, for example when the source and target head angles differ a lot.
-
-## Quick start
+The AI libraries and weights are large. A CUDA or Apple Silicon accelerator is recommended. The app starts without them but `/api/stage` returns a setup error until they are installed.
 
 ```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-python scripts/download_models.py          # ~1.7 GB; --core-only for just the swap model, --extras for more restorers
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements-ai.txt
+python scripts/download_models.py
 uvicorn app.main:app --reload
 ```
 
-Open http://localhost:8000, drop a source photo and a target photo, click a face box to choose which face to use or replace, tick the consent box and press **Swap faces**. API docs are at `/docs`.
+The download script caches the Stable Diffusion, depth ControlNet, depth estimator and IP-Adapter weights. Normal requests use cached files only. Override model IDs with `STAGING_BASE_MODEL`, `STAGING_CONTROLNET_MODEL`, `STAGING_DEPTH_MODEL`, or `STAGING_ADAPTER_MODEL`. Set `STAGING_LOCAL_FILES_ONLY=false` to permit downloading at request time.
 
-### GPU
-Replace `onnxruntime` with `onnxruntime-gpu` (NVIDIA, CUDA 12). The app picks CUDA → CoreML → CPU automatically; force a choice with `FASTSWAP_PROVIDERS=CPUExecutionProvider`. On CPU a swap takes roughly 1–3 s per face.
-
-### Speed (CPU, one face)
-Measured on a cloud CPU, including face detection on both photos: basic ≈ 3 s, 256 px with everything on ≈ 7 to 8 s, 512 px ≈ 13 s. An NVIDIA GPU or Apple Silicon (CoreML) is much faster.
-
-### Using it from an Android app
-Keep the models on a server running this API and have the app upload the two photos to `/api/swap`. The full model set (~1.7 GB) is too large to bundle in an app.
-
-### Docker
-```bash
-docker build -t fast-swap .
-docker run -p 8000:8000 -v "$PWD/models:/srv/models" fast-swap
-```
+Open http://localhost:8000 and upload a room photo. The first request loads the models into memory and may take a while. The result is an illustration, not evidence that furniture exists in the property.
 
 ## API
 
-| Method | Path | Body (multipart) | Returns |
-|---|---|---|---|
-| GET | `/health` | | model status, providers |
-| POST | `/api/detect` | `image` | faces left-to-right: `index`, `bbox`, `score`, `gender`, `age` |
-| POST | `/api/swap` | `source`, `target`, `consent=true`, optional `source_face_index` (0), `target_face_index` (-1 = all), `swap_resolution` (128/**256**/512), `restorer` (**auto**/codeformer/gfpgan/gpen_1024/gpen_512/restoreformer/none), `restore_strength` (0.8), `blend_mode` (**feather**/poisson/basic), `color_match`, `lighting` (0 to 1, 0.8), `occlusion`, `sharpness_match`, `grain_match`, `output_format` (png/jpg) | the swapped image; quality hints in the `X-FastSwap-Warnings` header (JSON list) |
+- `GET /health`: dependency and loaded-model status.
+- `GET /api/styles`: supported style IDs.
+- `POST /api/stage`: multipart fields `room` (required), `reference` (optional), `mask` (optional), `style` (default `modern`), `seed` (0), `steps` (30), `strength` (0.9), and `reference_scale` (0.5). Returns `image/png`.
+
+The optional mask must have the same dimensions as the room photo. White pixels are editable; black pixels are preserved. The response includes a virtual-staging header and the PNG includes a description label.
 
 ```bash
-curl -F source=@me.jpg -F target=@group.jpg -F consent=true -F target_face_index=2 \
-     http://localhost:8000/api/swap -o out.png
+curl -F room=@empty-room.jpg -F style=scandinavian -F reference=@furniture.jpg \
+  http://localhost:8000/api/stage -o staged.png
 ```
 
-Errors: 400 bad upload or missing consent, 413 too large, 422 no face / bad index, 503 models missing.
+`STAGING_MAX_UPLOAD_MB` defaults to 15 per file, `STAGING_MAX_PIXELS` to 24 million, and `STAGING_GENERATION_SIDE` to 768. Output uses the original room dimensions and keeps original pixels outside the mask.
 
-## Configuration (environment variables)
+## Tests and functionality checks
 
-| Variable | Default | |
-|---|---|---|
-| `FASTSWAP_MODELS_DIR` | `./models` | where weights live |
-| `FASTSWAP_PROVIDERS` | auto | comma-separated ONNX Runtime providers |
-| `FASTSWAP_DET_SIZE` | `640` | detector input size; raise for small faces |
-| `FASTSWAP_MAX_UPLOAD_MB` | `10` | per-file upload limit |
-| `FASTSWAP_MAX_SIDE` | `2048` | larger images are downscaled first |
-| `FASTSWAP_CODEFORMER_FIDELITY` | `0.7` | 0 = most detail added, 1 = closest to the swap output |
-| `FASTSWAP_SWAPPER_URL` | see script | alternative download location for the swap model |
-
-## Tests
 ```bash
-pip install -r requirements-dev.txt
-pytest
+python -m unittest discover -s tests -v
+python scripts/check_coverage.py
+node --test --experimental-test-coverage --test-coverage-include=app/static/app.js --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 tests/test_ui.test.cjs
 ```
-The tests swap in a fake model, so they run without any weights.
 
-## Model licensing (read before using commercially)
-The download script fetches all weights from the FaceFusion assets mirror on GitHub. Their licences are separate from this project's code:
+The automated tests use stand-in model objects for repeatable API and image-processing checks. A complete photorealism and architecture-preservation check requires downloading the actual model weights and comparing outputs on real empty-room photos. Code coverage does not establish visual quality.
 
-| Model | Used for | Licence |
-|---|---|---|
-| inswapper_128, buffalo_l (InsightFace) | swap, detection | **non-commercial research only**; InsightFace sells commercial licences |
-| CodeFormer | detail restore | **S-Lab License 1.0, non-commercial** |
-| GFPGAN v1.4 | detail restore | Apache-2.0 |
-| GPEN-BFR 512/1024 (`--extras`) | detail restore | research release; check the GPEN repo's terms before commercial use |
-| RestoreFormer++ (`--extras`) | detail restore | check the RestoreFormer repo's terms before commercial use |
-| BiSeNet face parsing | mask | MIT |
-| XSeg (DeepFaceLab) | occlusion mask | GPL-3.0 |
+After installing the models, run a real generation check with your photo:
 
-A commercial app (including a paid Android app) needs an InsightFace commercial licence or a different swap model, and GFPGAN instead of CodeFormer.
+```bash
+python scripts/check_generation.py empty-room.jpg --style modern --output staged-check.png
+```
 
-## Responsible use
-Face swapping can hurt real people. By running this software you agree to:
-- Only use photos of people who have **given consent**, and only for the purpose they agreed to.
-- Never create content that **impersonates** someone, deceives viewers, harasses, or is sexual in nature without explicit consent; non-consensual intimate imagery is illegal in many places.
-- **Label** swapped media as altered when you share it.
-- Follow the laws where you live (likeness, privacy and deepfake laws vary).
+This command verifies that pixels outside the placement mask are preserved and writes the generated image for visual review.
 
-The API refuses to swap unless `consent=true` is sent, and every output file carries an "AI-edited" metadata label. Please keep that label when you build on this. Images are processed in memory and never written to disk.
+Model licenses are separate from this app. Check the licenses and terms of every downloaded checkpoint before commercial use.
+
+Pipeline references: [Diffusers ControlNet guide](https://huggingface.co/docs/diffusers/using-diffusers/controlnet), [ControlNet inpainting API](https://huggingface.co/docs/diffusers/api/pipelines/controlnet), and [IP-Adapter guide](https://huggingface.co/docs/diffusers/using-diffusers/ip_adapter).
