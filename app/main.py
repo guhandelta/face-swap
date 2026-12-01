@@ -110,10 +110,11 @@ async def swap(
     target: UploadFile = File(..., description="Image whose face(s) will be replaced"),
     source_face_index: int = Form(0, description="Which face in the source to use (left to right)"),
     target_face_index: int = Form(-1, description="Which face in the target to replace; -1 for all"),
-    swap_resolution: int = Form(256, description="128, 256 or 512. Higher = sharper, slower"),
+    swap_resolution: int = Form(0, description="0 = auto (256 or 512 by face size), or 128, 256, 512. Higher = sharper, slower"),
     restorer: str = Form("auto", pattern="^(none|auto|codeformer|gfpgan|gpen_1024|gpen_512|restoreformer)$",
-                         description="Face restoration model; auto picks the first installed of CodeFormer, GFPGAN, GPEN, RestoreFormer++"),
-    restore_strength: float = Form(0.8, ge=0, le=1, description="How much of the restored face to use"),
+                         description="Face restoration model; auto picks the first installed of GPEN 1024, GPEN 512, GFPGAN, CodeFormer, RestoreFormer++"),
+    restore_strength: float = Form(1.0, ge=0, le=1, description="How much of the restored face to use"),
+    sharpen: float = Form(0.3, ge=0, le=1, description="Unsharp mask on the new face (0 = off). Capped at the photo's own sharpness while sharpness_match is on"),
     blend_mode: str = Form("feather", pattern="^(feather|poisson|basic)$",
                            description="feather (default), poisson, or basic (inswapper's own paste)"),
     color_match: bool = Form(True, description="Match skin tone to the target"),
@@ -142,6 +143,7 @@ async def swap(
             sharpness_match=sharpness_match,
             grain_match=grain_match,
             restore_strength=restore_strength,
+            sharpen=sharpen,
         ),
     )
     try:

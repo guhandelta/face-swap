@@ -159,6 +159,7 @@ goBtn.addEventListener("click", async () => {
     body.append("lighting", $("#lighting").checked ? 0.8 : 0);
     body.append("occlusion", $("#occlusion").checked);
     body.append("sharpness_match", $("#sharp").checked);
+    body.append("sharpen", $("#sharpen").value);
     body.append("grain_match", $("#grain").checked);
   }
   body.append("consent", consent.checked);

@@ -2,13 +2,18 @@
 
 Steps, in order (each one optional):
   1. warp the swap model's aligned output into the photo (cubic, in a crop)
-  2. face restoration (GFPGAN / CodeFormer) to recover fine detail
+  2. face restoration (GPEN / GFPGAN / CodeFormer) to recover fine detail. The
+     restorer is fed straight from the swap model's output (one resample), not
+     from the photo-resolution paste, so small faces keep the swap's full detail
   3. mask: face parsing (skin, eyes, brows, nose, lips) x occlusion (hands,
      objects) x the area the model actually generated; landmark hull fallback
   4. tone: LAB mean/std matching; black-and-white targets become greyscale
   5. lighting: the target's large-scale shading (shadows, light direction) is
      transferred while the new face keeps its own fine detail
-  6. sharpness: blur the new face to the target photo's level of focus
+  6. sharpness: if the new face is clearly sharper than the target photo, blur it
+     just enough to match the photo's focus (never below it)
+  6b. sharpen: unsharp mask on the face's luminance, capped at the photo's
+     level of detail while focus matching is on
   7. grain: add noise to match the photo's sensor/film grain
   8. composite: feathered alpha or Poisson blending
 Everything happens in a crop around the face, so large photos stay fast.
@@ -36,7 +41,8 @@ class BlendOptions:
     sharpness_match: bool = True
     grain_match: bool = True
     feather: float = 1.0
-    restore_strength: float = 0.8
+    restore_strength: float = 1.0
+    sharpen: float = 0.3  # 0 = off, 1 = strong unsharp mask on the new face
     seed: int | None = 0
 
 
@@ -59,6 +65,10 @@ class Region:
     kps: np.ndarray
     landmarks: np.ndarray | None
     bbox: np.ndarray
+    # The swap model's own output and the crop -> aligned matrix, so later steps
+    # can resample from it directly instead of from the photo-resolution paste.
+    fake_aligned: np.ndarray | None = None
+    to_aligned: np.ndarray | None = None
     face_size: float = field(init=False)
 
     def __post_init__(self):
@@ -85,10 +95,13 @@ def make_region(target: np.ndarray, fake_aligned: np.ndarray, M: np.ndarray, fac
     valid = cv2.erode(valid, np.ones((3, 3), np.uint8), iterations=max(2, size // 64))
     off = np.array([x0, y0], np.float32)
     lm = getattr(face, "landmark_2d_106", None)
+    to_aligned = M.astype(np.float64).copy()
+    to_aligned[:, 2] += to_aligned[:, :2] @ off  # crop coords -> aligned coords
     return Region(
         x0=x0, y0=y0, crop=target[y0:y1, x0:x1], fake=fake, valid=valid,
         kps=face.kps - off, landmarks=None if lm is None else lm - off,
         bbox=face.bbox - np.concatenate([off, off]),
+        fake_aligned=fake_aligned, to_aligned=to_aligned,
     )
 
 
@@ -100,12 +113,41 @@ def _from_aligned(img: np.ndarray, A: np.ndarray, shape) -> np.ndarray:
     return cv2.warpAffine(img, cv2.invertAffineTransform(A), (shape[1], shape[0]), flags=cv2.INTER_CUBIC)
 
 
+def _compose(outer: np.ndarray, inner: np.ndarray) -> np.ndarray:
+    """2x3 affine equal to applying `inner`, then `outer`."""
+    o = np.vstack([outer, [0, 0, 1]])
+    i = np.vstack([inner, [0, 0, 1]])
+    return (o @ i)[:2]
+
+
 # ---------------------------------------------------------------- restore
+def _restorer_input(r: Region, A: np.ndarray, n: int) -> np.ndarray:
+    """The swapped face in the restorer's aligned frame.
+
+    The generated pixels are resampled once, straight from the swap model's
+    output, instead of going swap output -> photo crop -> restorer frame. For a
+    face smaller than the swap resolution the old route threw away detail at
+    the photo crop step (e.g. 256 px of swap detail squeezed into 110 px, then
+    blown back up to 512 for the restorer)."""
+    background = _to_aligned(r.crop, A, n)
+    if r.fake_aligned is None or r.to_aligned is None:
+        fake = _to_aligned(r.fake, A, n)
+        valid = _to_aligned(r.valid, A, n)
+    else:
+        # restorer frame -> crop -> swap frame
+        B = _compose(r.to_aligned, cv2.invertAffineTransform(A))
+        flags = cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP
+        fake = cv2.warpAffine(r.fake_aligned, B, (n, n), flags=flags, borderMode=cv2.BORDER_REPLICATE)
+        s = r.fake_aligned.shape[0]
+        valid = cv2.warpAffine(np.full((s, s), 255, np.uint8), B, (n, n), flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP)
+        valid = cv2.erode(valid, np.ones((3, 3), np.uint8), iterations=max(2, n // 128))
+    return np.where(valid[..., None] > 0, fake, background)
+
+
 def restore(r: Region, restorer: Restorer, strength: float) -> None:
-    composite = np.where(r.valid[..., None] > 0, r.fake, r.crop)
     n = restorer.size
     A = ffhq_matrix(r.kps, n)
-    restored = _from_aligned(restorer(_to_aligned(composite, A, n)), A, r.crop.shape)
+    restored = _from_aligned(restorer(_restorer_input(r, A, n)), A, r.crop.shape)
     inside = _from_aligned(np.full((n, n), 1.0, np.float32), A, r.crop.shape)
     inside = cv2.erode(inside, np.ones((3, 3), np.uint8), iterations=4)[..., None] * strength
     r.fake = (inside * restored + (1 - inside) * r.fake).clip(0, 255).astype(np.uint8)
@@ -204,25 +246,76 @@ def match_tone(r: Region, m: np.ndarray, lighting: float) -> None:
 
 
 # ---------------------------------------------------------------- focus & grain
+def _unsharp(img: np.ndarray, m: np.ndarray, sigma: float, gain: float) -> np.ndarray:
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
+    L = lab[..., 0]
+    detail = L - cv2.GaussianBlur(L, (0, 0), sigma)
+    detail = np.sign(detail) * np.maximum(np.abs(detail) - 1.0, 0)  # ignore tiny (noise) differences
+    weight = cv2.GaussianBlur((m > 0).astype(np.float32), (0, 0), 2.0)
+    lab[..., 0] = L + gain * detail * weight
+    out = cv2.cvtColor(lab.clip(0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
+    return np.where(weight[..., None] > 1e-3, out, img)  # skip the LAB round-trip outside the face
+
+
+def sharpen(r: Region, m: np.ndarray, amount: float, limit_to_photo: bool = True) -> None:
+    """Unsharp mask on the face's luminance only (no colour fringes). The radius
+    follows the face size so it lifts pores, lashes and stubble rather than
+    outlining features; a small threshold keeps flat skin from getting noisy.
+
+    With `limit_to_photo` the amount is reduced (bisection) so the face ends up
+    no crisper than the target photo allows (see match_sharpness): a soft face in
+    a sharp photo is lifted to the photo's level, a face in a soft photo is not
+    over-sharpened into looking pasted on."""
+    if amount <= 0 or not (m > 0).any():
+        return
+    sigma = float(np.clip(r.face_size / 250.0, 0.7, 2.0))
+    gain = 1.5 * amount
+    out = _unsharp(r.fake, m, sigma, gain)
+    if limit_to_photo:
+        sel = cv2.erode(m, np.ones((3, 3), np.uint8), iterations=3) > 0
+        if sel.sum() >= 64:
+            goal = max(_band_energy(r.crop, sel) * SHARPNESS_TOLERANCE, _band_energy(r.fake, sel))
+            if _band_energy(out, sel) > goal:
+                lo, hi, out = 0.0, gain, r.fake
+                for _ in range(6):
+                    mid = (lo + hi) / 2
+                    cand = _unsharp(r.fake, m, sigma, mid)
+                    if _band_energy(cand, sel) <= goal:
+                        out, lo = cand, mid
+                    else:
+                        hi = mid
+    r.fake = out
+
+
 def _band_energy(img: np.ndarray, sel: np.ndarray) -> float:
     g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32)
     band = cv2.GaussianBlur(g, (0, 0), 0.8) - cv2.GaussianBlur(g, (0, 0), 2.0)
     return float(band[sel].std())
 
 
+SHARPNESS_TOLERANCE = 1.15  # a face up to this much crisper than the photo is left alone
+
+
 def match_sharpness(r: Region, m: np.ndarray) -> None:
+    """Blur the new face only if it is clearly sharper than the target photo, and
+    then only as much as needed to land on the photo's own level (bisection on
+    the blur radius), never softer than the photo."""
     sel = cv2.erode(m, np.ones((3, 3), np.uint8), iterations=3) > 0
     if sel.sum() < 64:
         return
     target = _band_energy(r.crop, sel)
-    if _band_energy(r.fake, sel) <= target * 1.05:
+    if _band_energy(r.fake, sel) <= target * SHARPNESS_TOLERANCE:
         return
-    best = r.fake
-    for sigma in (0.4, 0.6, 0.8, 1.0, 1.3, 1.6, 2.0, 2.5, 3.0):
-        cand = cv2.GaussianBlur(r.fake, (0, 0), sigma)
-        best = cand
-        if _band_energy(cand, sel) <= target:
-            break
+    goal = target * SHARPNESS_TOLERANCE
+    lo, hi = 0.0, 3.0
+    best = cv2.GaussianBlur(r.fake, (0, 0), hi)
+    for _ in range(8):
+        mid = (lo + hi) / 2
+        cand = cv2.GaussianBlur(r.fake, (0, 0), mid)
+        if _band_energy(cand, sel) <= goal:
+            best, hi = cand, mid  # soft enough: try less blur
+        else:
+            lo = mid
     r.fake = best
 
 
@@ -294,6 +387,8 @@ def blend_face(
         match_tone(r, m, opts.lighting)
     if opts.sharpness_match:
         match_sharpness(r, m)
+    if opts.sharpen > 0:
+        sharpen(r, m, opts.sharpen, limit_to_photo=opts.sharpness_match)
     if opts.grain_match:
         match_grain(r, m, opts.seed)
     out = target.copy()
