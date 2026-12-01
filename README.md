@@ -44,4 +44,8 @@ The current API accepts single-page images. PDF documents, multipage processing,
 
 ```bash
 python -m unittest discover -s tests -v
+python scripts/check_coverage.py
+node --test --experimental-test-coverage --test-coverage-include=app/static/app.js --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 tests/test_ui.test.cjs
 ```
+
+The Python check requires 100% executable-line coverage for `app/*.py` and uses only the standard library. The Node check requires 100% line, branch, and function coverage for the browser script. These metrics do not measure recognition accuracy on real documents; the suite includes one clear synthetic invoice processed by Tesseract when it is installed.

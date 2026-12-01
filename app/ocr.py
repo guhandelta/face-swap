@@ -49,12 +49,13 @@ def parse_tsv(tsv: str) -> list[TextLine]:
             if not word or confidence < 0:
                 continue
             key = tuple(int(row[k]) for k in ("page_num", "block_num", "par_num", "line_num"))
-            grouped.setdefault(key, []).append({
+            parsed = {
                 "text": word, "confidence": confidence / 100,
                 "left": int(row["left"]), "top": int(row["top"]),
                 "right": int(row["left"]) + int(row["width"]),
                 "bottom": int(row["top"]) + int(row["height"]),
-            })
+            }
+            grouped.setdefault(key, []).append(parsed)
         except (ValueError, KeyError):
             continue
     lines = []
@@ -116,7 +117,7 @@ def extract_fields(lines: list[TextLine], kind: str) -> dict:
                     fields["tax"] = _field(line, amount)
                 if re.search(r"\b(?:grand total|amount due|balance due|total due|total)\b", lower) and not re.search(r"\bsubtotal\b", lower):
                     fields["total"] = _field(line, amount)
-        if lines and not re.search(r"\b(invoice|receipt|date|tax|total)\b", lines[0].text, re.I):
+        if lines and not re.search(r"\b(invoice|receipt|date|tax|total|subtotal)\b", lines[0].text, re.I):
             fields["vendor_candidate"] = _field(lines[0], lines[0].text)
     elif kind == "id":
         for line in lines:
