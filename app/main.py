@@ -5,6 +5,7 @@ import json
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Optional
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -173,7 +174,7 @@ async def headswap(
     prompt: str = Form("", max_length=300, description="Optional, e.g. 'short curly black hair and a trimmed beard'"),
     steps: int = Form(24, ge=8, le=50),
     guidance: float = Form(2.5, ge=1.0, le=6.0),
-    seed: int | None = Form(None, description="Leave empty for a random result; reuse a seed to repeat one"),
+    seed: Optional[int] = Form(None, description="Leave empty for a random result; reuse a seed to repeat one"),
     identity_lock: bool = Form(True, description="Run the face swap over the new head for an exact likeness"),
     output_format: str = Form("png", pattern="^(png|jpg|jpeg)$"),
     consent: bool = Form(False, description="Confirms everyone pictured agreed to this use"),
