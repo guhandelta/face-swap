@@ -5,8 +5,8 @@ A FastAPI app that puts the face from one photo onto the faces in another, with 
 **Pipeline** (each step can be switched off):
 
 1. **Detect** faces, 106 landmarks and head pose (InsightFace `buffalo_l`).
-2. **Swap** with `inswapper_128`. At 256/512 px "quality" the model runs on 4/16 sub-pixel-shifted samples of the face and the outputs are interleaved, giving a genuinely higher-resolution face instead of an upscaled 128 px one. "Auto" (the default) uses 512 for faces about 190 px or wider and 256 for smaller ones.
-3. **Restore detail** with GPEN, GFPGAN, CodeFormer or RestoreFormer++ (ONNX, no PyTorch). The restorer is fed straight from the swap output, so small faces keep the swap's full detail. "Auto" prefers GPEN 1024 (sharpest and closest likeness in our tests), so download with `--extras` for the best result.
+2. **Swap** with `inswapper_128`. The default 128 px setting uses the model's native output. At 256/512 px (or "Auto", which picks 512 for faces ~190 px or wider and 256 for smaller ones) the model runs on 4/16 sub-pixel-shifted samples and interleaves the outputs. This may improve apparent detail, but cannot add identity information the model did not produce; compare likeness before choosing a higher setting.
+3. **Restore detail** with optional GPEN, GFPGAN, CodeFormer or RestoreFormer++ (ONNX, no PyTorch). The restorer is fed straight from the swap output, and "Auto" prefers GPEN 1024 (download with `--extras`). Restoration is off by default because it can change facial features while making the image look sharper.
 4. **Mask** with face parsing (BiSeNet) and occlusion detection (XSeg), so hair, glasses, ears, hands and objects in front of the face stay from the original photo.
 5. **Match** the original photo: skin tone (LAB statistics), lighting and shadows (the target's large-scale shading is transferred while the new face keeps its fine detail), focus (blurred to the photo's sharpness), and grain. Black-and-white and sepia photos get a matching monochrome face.
 6. **Sharpen** the new face's luminance (unsharp mask, Light by default). While **Match focus** is on, both sharpening and focus matching keep the face at most ~15% crisper than the photo itself; turn Match focus off for the sharpest possible face.
@@ -25,6 +25,8 @@ uvicorn app.main:app --reload
 ```
 
 Open http://localhost:8000, drop a source photo and a target photo, click a face box to choose which face to use or replace, tick the consent box and press **Swap faces**. API docs are at `/docs`.
+
+For best likeness, use a sharp source photo with a large face and a similar head angle and expression to the target. Start with 128 px and restoration off, then compare 256/512 and restorers on the same photos. Keep the result that looks most like the source person, not simply the sharpest result.
 
 ### GPU
 Replace `onnxruntime` with `onnxruntime-gpu` (NVIDIA, CUDA 12). The app picks CUDA → CoreML → CPU automatically; force a choice with `FASTSWAP_PROVIDERS=CPUExecutionProvider`. On CPU a swap takes roughly 1–3 s per face.
@@ -47,7 +49,7 @@ docker run -p 8000:8000 -v "$PWD/models:/srv/models" fast-swap
 |---|---|---|---|
 | GET | `/health` | | model status, providers |
 | POST | `/api/detect` | `image` | faces left-to-right: `index`, `bbox`, `score`, `gender`, `age` |
-| POST | `/api/swap` | `source`, `target`, `consent=true`, optional `source_face_index` (0), `target_face_index` (-1 = all), `swap_resolution` (**0** = auto/128/256/512), `restorer` (**auto**/gpen_1024/gpen_512/gfpgan/codeformer/restoreformer/none), `restore_strength` (1.0), `sharpen` (0 to 1, 0.3), `blend_mode` (**feather**/poisson/basic), `color_match`, `lighting` (0 to 1, 0.8), `occlusion`, `sharpness_match`, `grain_match`, `output_format` (png/jpg) | the swapped image; quality hints in the `X-FastSwap-Warnings` header (JSON list) |
+| POST | `/api/swap` | `source`, `target`, `consent=true`, optional `source_face_index` (0), `target_face_index` (-1 = all), `swap_resolution` (**128**/0 = auto/256/512), `restorer` (**none**/auto/gpen_1024/gpen_512/gfpgan/codeformer/restoreformer), `restore_strength` (1.0), `sharpen` (0 to 1, 0.3), `blend_mode` (**feather**/poisson/basic), `color_match`, `lighting` (0 to 1, 0.8), `occlusion`, `sharpness_match`, `grain_match`, `output_format` (png/jpg) | the swapped image; quality hints in the `X-FastSwap-Warnings` header (JSON list) |
 
 ```bash
 curl -F source=@me.jpg -F target=@group.jpg -F consent=true -F target_face_index=2 \

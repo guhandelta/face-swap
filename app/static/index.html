@@ -1,108 +1,116 @@
 <!doctype html>
 <html lang="en">
+
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Fast Swap</title>
-<link rel="stylesheet" href="/static/style.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Fast Swap</title>
+  <link rel="stylesheet" href="/static/style.css">
 </head>
+
 <body>
-<header>
-  <h1>Fast Swap</h1>
-  <p class="sub">Put the face from one photo onto another.</p>
-  <p id="status" class="status">Checking server…</p>
-</header>
+  <header>
+    <h1>Fast Swap</h1>
+    <p class="sub">Put the face from one photo onto another.</p>
+    <p id="status" class="status">Checking server…</p>
+  </header>
 
-<main>
-  <section class="pickers">
-    <div class="picker" data-role="source">
-      <h2>1. Source face</h2>
-      <label class="drop">
-        <input type="file" accept="image/*" hidden>
-        <div class="stage"><img alt=""><div class="boxes"></div><span class="hint">Drop or choose an image</span></div>
+  <main>
+    <section class="pickers">
+      <div class="picker" data-role="source">
+        <h2>1. Source face</h2>
+        <label class="drop">
+          <input type="file" accept="image/*" hidden>
+          <div class="stage"><img alt="">
+            <div class="boxes"></div><span class="hint">Drop or choose an image</span>
+          </div>
+        </label>
+        <p class="faces-note"></p>
+      </div>
+      <div class="picker" data-role="target">
+        <h2>2. Target image</h2>
+        <label class="drop">
+          <input type="file" accept="image/*" hidden>
+          <div class="stage"><img alt="">
+            <div class="boxes"></div><span class="hint">Drop or choose an image</span>
+          </div>
+        </label>
+        <p class="faces-note"></p>
+      </div>
+    </section>
+
+    <section class="controls mode">
+      <label><input type="radio" name="mode" value="face" checked> Face swap (fast)</label>
+      <label><input type="radio" name="mode" value="head"> Head swap: hair, beard &amp; head shape (generative, slow)</label>
+    </section>
+
+    <section class="controls head-only" hidden>
+      <label class="wide">Describe the source (optional)
+        <input type="text" id="prompt" maxlength="300" placeholder="e.g. short curly black hair and a trimmed beard with a moustache">
       </label>
-      <p class="faces-note"></p>
-    </div>
-    <div class="picker" data-role="target">
-      <h2>2. Target image</h2>
-      <label class="drop">
-        <input type="file" accept="image/*" hidden>
-        <div class="stage"><img alt=""><div class="boxes"></div><span class="hint">Drop or choose an image</span></div>
+      <label>Steps <input type="number" id="steps" value="24" min="8" max="50"></label>
+      <label>Seed <input type="number" id="seed" placeholder="random"></label>
+      <label><input type="checkbox" id="idlock" checked> Lock likeness with face swap</label>
+    </section>
+
+    <section class="controls face-only">
+      <label>Quality
+        <select id="res">
+          <option value="128" selected>Native model output (128 px)</option>
+          <option value="0">Auto (sharpest for the face size)</option>
+          <option value="256">More detail (256 px)</option>
+          <option value="512">More detail (512 px, slow)</option>
+        </select>
       </label>
-      <p class="faces-note"></p>
-    </div>
-  </section>
+      <label>Detail restore
+        <select id="restorer">
+          <option value="none" selected>Off (preserve likeness)</option>
+          <option value="auto">Auto</option>
+          <option value="gpen_1024">GPEN 1024 (sharpest, best likeness)</option>
+          <option value="gpen_512">GPEN 512</option>
+          <option value="gfpgan">GFPGAN</option>
+          <option value="codeformer">CodeFormer</option>
+          <option value="restoreformer">RestoreFormer++</option>
+        </select>
+      </label>
+      <label>Blending
+        <select id="blend">
+          <option value="feather" selected>Soft edge (best for most photos)</option>
+          <option value="poisson">Poisson (strong lighting differences)</option>
+          <option value="basic">Basic (fastest, no matching)</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="color" checked> Match skin tone</label>
+      <label><input type="checkbox" id="lighting" checked> Match lighting &amp; shadows</label>
+      <label><input type="checkbox" id="occlusion" checked> Keep hair, glasses &amp; hands</label>
+      <label>Sharpen
+        <select id="sharpen">
+          <option value="0">Off</option>
+          <option value="0.3" selected>Light</option>
+          <option value="0.6">Medium</option>
+          <option value="1">Strong</option>
+        </select>
+      </label>
+      <label><input type="checkbox" id="sharp" checked> Match focus</label>
+      <label><input type="checkbox" id="grain" checked> Match grain</label>
+      <p class="quality-tip">For the closest likeness, start with a sharp source face at a similar angle and expression. Compare the detail settings and restorers on the same photos; sharper is not always more accurate.</p>
+    </section>
+    <section class="controls">
+      <label><input type="checkbox" id="consent"> Everyone pictured has agreed to this use</label>
+      <button id="go" disabled>Swap faces</button>
+    </section>
 
-  <section class="controls mode">
-    <label><input type="radio" name="mode" value="face" checked> Face swap (fast)</label>
-    <label><input type="radio" name="mode" value="head"> Head swap: hair, beard &amp; head shape (generative, slow)</label>
-  </section>
+    <section class="result" hidden>
+      <h2>Result</h2>
+      <ul id="warnings" class="warnings"></ul>
+      <img id="result" alt="Swapped result">
+      <a id="download" download="fast-swap.png">Download</a>
+    </section>
+    <p id="error" class="error" role="alert"></p>
+  </main>
 
-  <section class="controls head-only" hidden>
-    <label class="wide">Describe the source (optional)
-      <input type="text" id="prompt" maxlength="300" placeholder="e.g. short curly black hair and a trimmed beard with a moustache">
-    </label>
-    <label>Steps <input type="number" id="steps" value="24" min="8" max="50"></label>
-    <label>Seed <input type="number" id="seed" placeholder="random"></label>
-    <label><input type="checkbox" id="idlock" checked> Lock likeness with face swap</label>
-  </section>
-
-  <section class="controls face-only">
-    <label>Quality
-      <select id="res">
-        <option value="0" selected>Auto (sharpest for the face size)</option>
-        <option value="128">Fast (128 px)</option>
-        <option value="256">High (256 px)</option>
-        <option value="512">Maximum (512 px, slow)</option>
-      </select>
-    </label>
-    <label>Detail restore
-      <select id="restorer">
-        <option value="auto" selected>Auto</option>
-        <option value="gpen_1024">GPEN 1024 (sharpest, best likeness)</option>
-        <option value="gpen_512">GPEN 512</option>
-        <option value="gfpgan">GFPGAN</option>
-        <option value="codeformer">CodeFormer</option>
-        <option value="restoreformer">RestoreFormer++</option>
-        <option value="none">Off</option>
-      </select>
-    </label>
-    <label>Blending
-      <select id="blend">
-        <option value="feather" selected>Soft edge (best for most photos)</option>
-        <option value="poisson">Poisson (strong lighting differences)</option>
-        <option value="basic">Basic (fastest, no matching)</option>
-      </select>
-    </label>
-    <label><input type="checkbox" id="color" checked> Match skin tone</label>
-    <label><input type="checkbox" id="lighting" checked> Match lighting &amp; shadows</label>
-    <label><input type="checkbox" id="occlusion" checked> Keep hair, glasses &amp; hands</label>
-    <label>Sharpen
-      <select id="sharpen">
-        <option value="0">Off</option>
-        <option value="0.3" selected>Light</option>
-        <option value="0.6">Medium</option>
-        <option value="1">Strong</option>
-      </select>
-    </label>
-    <label><input type="checkbox" id="sharp" checked> Match focus</label>
-    <label><input type="checkbox" id="grain" checked> Match grain</label>
-  </section>
-  <section class="controls">
-    <label><input type="checkbox" id="consent"> Everyone pictured has agreed to this use</label>
-    <button id="go" disabled>Swap faces</button>
-  </section>
-
-  <section class="result" hidden>
-    <h2>Result</h2>
-    <ul id="warnings" class="warnings"></ul>
-    <img id="result" alt="Swapped result">
-    <a id="download" download="fast-swap.png">Download</a>
-  </section>
-  <p id="error" class="error" role="alert"></p>
-</main>
-
-<footer>Use only with consent. Do not create content that impersonates or deceives.</footer>
-<script src="/static/app.js"></script>
+  <footer>Use only with consent. Do not create content that impersonates or deceives.</footer>
+  <script src="/static/app.js"></script>
 </body>
+
 </html>

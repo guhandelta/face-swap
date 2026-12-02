@@ -48,3 +48,4 @@ select { font: inherit; margin-left: 6px; padding: 4px 6px; border-radius: 6px; 
 input[type=text], input[type=number] { font: inherit; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--text); }
 input[type=number] { width: 90px; margin-left: 6px; }
 [hidden] { display: none !important; }
+.quality-tip { width: 100%; margin: 0; color: var(--muted); font-size: 14px; }
