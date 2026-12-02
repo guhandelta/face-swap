@@ -23,7 +23,12 @@ from .face_models import FaceParser, Occluder, Restorer
 log = logging.getLogger("fastswap")
 
 SWAP_RESOLUTIONS = (128, 256, 512)
+AUTO_RESOLUTION = 0  # pick 256 or 512 per face from its size in the photo
 RESTORERS = ("none", "auto", "codeformer", "gfpgan", "gpen_1024", "gpen_512", "restoreformer")
+# What "auto" picks, best first. Measured on real swaps: GPEN 1024 gives the most
+# real detail and keeps the likeness best; CodeFormer adds texture but drifts
+# from the source identity the most.
+AUTO_RESTORER_ORDER = ("gpen_1024", "gpen_512", "gfpgan", "codeformer", "restoreformer")
 
 
 class SwapError(Exception):
@@ -47,7 +52,7 @@ class DetectedFace:
 class SwapOptions:
     source_index: int = 0
     target_index: int = -1  # -1 = every face in the target
-    swap_resolution: int = 256
+    swap_resolution: int = AUTO_RESOLUTION
     restorer: str = "auto"
     blend: BlendOptions = field(default_factory=BlendOptions)
     occlusion: bool = True  # use face parsing + occlusion masks when installed
@@ -120,7 +125,7 @@ class FaceSwapper:
         if name == "none":
             return None
         if name == "auto":
-            avail = self.available_restorers
+            avail = [n for n in AUTO_RESTORER_ORDER if n in self.available_restorers]
             return self.restorers[avail[0]] if avail else None
         r = self.restorers.get(name)
         if r is None or not r.available:
@@ -149,6 +154,17 @@ class FaceSwapper:
                 )
             )
         return out
+
+    @staticmethod
+    def auto_resolution(face) -> int:
+        """256 for small faces, 512 once the swap model's crop window covers more
+        than ~320 photo pixels (a face roughly 190 px wide or more), so the swap is
+        never upsampled into the photo. 512 costs 4x the swap-model runs."""
+        from insightface.utils import face_align
+
+        M = face_align.estimate_norm(np.asarray(face.kps, np.float32), 256)
+        window = 256 / np.sqrt(abs(np.linalg.det(M[:, :2])))
+        return 512 if window * 0.8 > 256 else 256
 
     def _swap_aligned(self, img: np.ndarray, target_face, source_face, size: int):
         """Run inswapper at `size` px (a multiple of 128) via sub-pixel tiling."""
@@ -193,8 +209,8 @@ class FaceSwapper:
         opts = opts or SwapOptions()
         if opts.blend.mode not in (*BLEND_MODES, "basic"):
             raise SwapError(f"Unknown blend mode '{opts.blend.mode}'.")
-        if opts.swap_resolution not in SWAP_RESOLUTIONS:
-            raise SwapError(f"Swap resolution must be one of {SWAP_RESOLUTIONS}.")
+        if opts.swap_resolution not in (AUTO_RESOLUTION, *SWAP_RESOLUTIONS):
+            raise SwapError(f"Swap resolution must be 0 (auto) or one of {SWAP_RESOLUTIONS}.")
         if opts.restorer not in RESTORERS:
             raise SwapError(f"Restorer must be one of {RESTORERS}.")
 
@@ -220,14 +236,17 @@ class FaceSwapper:
             occluder=self.occluder if opts.occlusion else None,
         )
         result = target.copy()
+        sizes = []
         for face in chosen:
+            size = opts.swap_resolution or self.auto_resolution(face)
+            sizes.append(size)
             if opts.blend.mode == "basic":
                 result = self._load_swapper().get(result, face, src, paste_back=True)
                 continue
             # Always generate from the untouched target so faces don't affect each other.
-            fake, M = self._swap_aligned(target, face, src, opts.swap_resolution)
+            fake, M = self._swap_aligned(target, face, src, size)
             result = blend_face(result, fake, M, face, opts.blend, helpers)
-        return SwapResult(result, self._warnings(src, chosen, opts.swap_resolution, numbers))
+        return SwapResult(result, self._warnings(src, chosen, min(sizes), numbers))
 
 
 # ---------- image helpers ----------

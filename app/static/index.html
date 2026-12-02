@@ -33,21 +33,36 @@
     </div>
   </section>
 
-  <section class="controls">
+  <section class="controls mode">
+    <label><input type="radio" name="mode" value="face" checked> Face swap (fast)</label>
+    <label><input type="radio" name="mode" value="head"> Head swap: hair, beard &amp; head shape (generative, slow)</label>
+  </section>
+
+  <section class="controls head-only" hidden>
+    <label class="wide">Describe the source (optional)
+      <input type="text" id="prompt" maxlength="300" placeholder="e.g. short curly black hair and a trimmed beard with a moustache">
+    </label>
+    <label>Steps <input type="number" id="steps" value="24" min="8" max="50"></label>
+    <label>Seed <input type="number" id="seed" placeholder="random"></label>
+    <label><input type="checkbox" id="idlock" checked> Lock likeness with face swap</label>
+  </section>
+
+  <section class="controls face-only">
     <label>Quality
       <select id="res">
+        <option value="0" selected>Auto (sharpest for the face size)</option>
         <option value="128">Fast (128 px)</option>
-        <option value="256" selected>High (256 px)</option>
+        <option value="256">High (256 px)</option>
         <option value="512">Maximum (512 px, slow)</option>
       </select>
     </label>
     <label>Detail restore
       <select id="restorer">
         <option value="auto" selected>Auto</option>
-        <option value="codeformer">CodeFormer</option>
-        <option value="gfpgan">GFPGAN</option>
-        <option value="gpen_1024">GPEN 1024 (large faces)</option>
+        <option value="gpen_1024">GPEN 1024 (sharpest, best likeness)</option>
         <option value="gpen_512">GPEN 512</option>
+        <option value="gfpgan">GFPGAN</option>
+        <option value="codeformer">CodeFormer</option>
         <option value="restoreformer">RestoreFormer++</option>
         <option value="none">Off</option>
       </select>
@@ -62,6 +77,14 @@
     <label><input type="checkbox" id="color" checked> Match skin tone</label>
     <label><input type="checkbox" id="lighting" checked> Match lighting &amp; shadows</label>
     <label><input type="checkbox" id="occlusion" checked> Keep hair, glasses &amp; hands</label>
+    <label>Sharpen
+      <select id="sharpen">
+        <option value="0">Off</option>
+        <option value="0.3" selected>Light</option>
+        <option value="0.6">Medium</option>
+        <option value="1">Strong</option>
+      </select>
+    </label>
     <label><input type="checkbox" id="sharp" checked> Match focus</label>
     <label><input type="checkbox" id="grain" checked> Match grain</label>
   </section>

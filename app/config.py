@@ -15,6 +15,11 @@ def _providers() -> list[str]:
     try:
         import onnxruntime as ort
 
+        if hasattr(ort, "preload_dlls"):  # onnxruntime-gpu >= 1.21: use CUDA/cuDNN from pip packages
+            try:
+                ort.preload_dlls()
+            except Exception:
+                pass
         available = ort.get_available_providers()
     except Exception:  # pragma: no cover - onnxruntime missing
         available = []
@@ -38,8 +43,8 @@ class Settings:
     occluder_model: str = os.getenv("FASTSWAP_OCCLUDER_MODEL", "xseg_1.onnx")
     codeformer_fidelity: float = float(os.getenv("FASTSWAP_CODEFORMER_FIDELITY", "0.7"))
     det_size: int = int(os.getenv("FASTSWAP_DET_SIZE", "640"))
-    max_upload_mb: float = float(os.getenv("FASTSWAP_MAX_UPLOAD_MB", "10"))
-    max_side: int = int(os.getenv("FASTSWAP_MAX_SIDE", "2048"))
+    max_upload_mb: float = float(os.getenv("FASTSWAP_MAX_UPLOAD_MB", "20"))
+    max_side: int = int(os.getenv("FASTSWAP_MAX_SIDE", "4096"))
     providers: list[str] = field(default_factory=_providers)
 
     @property

@@ -58,3 +58,31 @@ def test_composite_leaves_outside_untouched():
     out = B.composite(r, mask(), B.BlendOptions())
     assert out[2, 2].tolist() == [255, 0, 0]
     assert out[65, 60].tolist() == [0, 0, 255]
+
+
+class FakeMaskModel:
+    available = True
+
+    def __init__(self, m):
+        self.m = m
+
+    def __call__(self, aligned):
+        return self.m
+
+
+def test_failing_mask_model_does_not_leave_a_partial_face():
+    r = make_region((90, 120, 200), (60, 140, 180))
+    # A model that only "sees" a thin strip (like just the eyes) must be ignored.
+    strip = np.zeros((512, 512), np.float32)
+    strip[200:240, 120:400] = 1
+    only_strip = B.Helpers(occluder=FakeMaskModel(strip))
+    none = B.Helpers()
+    assert B.face_mask(r, only_strip).sum() >= 0.9 * B.face_mask(r, none).sum()
+
+
+def test_working_occluder_still_cuts_out_an_obstacle():
+    r = make_region((90, 120, 200), (60, 140, 180))
+    ok = np.ones((512, 512), np.float32)
+    ok[:, 400:] = 0  # a small covered part on one side
+    cut = B.face_mask(r, B.Helpers(occluder=FakeMaskModel(ok))).sum()
+    assert cut <= B.face_mask(r, B.Helpers()).sum()
