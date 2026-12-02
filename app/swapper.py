@@ -3,8 +3,9 @@
 Detection, landmarks, head pose and identity embeddings come from InsightFace
 (buffalo_l). The swap uses inswapper_128. Because that model only outputs
 128x128 pixels, `swap_resolution` 256/512 runs it on 4/16 sub-pixel-shifted
-samples of the face and interleaves the results ("pixel boost"), which gives
-a genuinely higher-resolution face. Blending and the optional helper models
+samples of the face and interleaves the results. These modes can improve
+apparent detail, but cannot recover identity detail absent from the model.
+Blending and the optional helper models
 live in blend.py / face_models.py.
 """
 from __future__ import annotations
@@ -52,8 +53,8 @@ class DetectedFace:
 class SwapOptions:
     source_index: int = 0
     target_index: int = -1  # -1 = every face in the target
-    swap_resolution: int = AUTO_RESOLUTION
-    restorer: str = "auto"
+    swap_resolution: int = 128
+    restorer: str = "none"
     blend: BlendOptions = field(default_factory=BlendOptions)
     occlusion: bool = True  # use face parsing + occlusion masks when installed
 
@@ -190,9 +191,9 @@ class FaceSwapper:
         src_px = min(src.bbox[2] - src.bbox[0], src.bbox[3] - src.bbox[1])
         if src_px < 90:
             warns.append(f"The source face is small ({int(src_px)} px). A larger, sharper photo gives a more faithful likeness.")
-        sp = src.get("pose")
+        sp = getattr(src, "pose", None)
         for n, f in zip(numbers, tgt_faces):
-            tp = f.get("pose")
+            tp = getattr(f, "pose", None)
             if sp is not None and tp is not None:
                 yaw, pitch = abs(sp[1] - tp[1]), abs(sp[0] - tp[0])
                 if yaw > 30 or pitch > 25:
@@ -202,7 +203,10 @@ class FaceSwapper:
                     )
             face_px = max(f.bbox[2] - f.bbox[0], f.bbox[3] - f.bbox[1])
             if face_px > size * 1.1 and size < 512:
-                warns.append(f"Face {n} is {int(face_px)} px wide; try swap resolution {min(512, size * 2)} for more detail.")
+                warns.append(
+                    f"Face {n} is {int(face_px)} px wide; compare swap resolution "
+                    f"{min(512, size * 2)} for apparent detail, and check that likeness is preserved."
+                )
         return warns
 
     def swap(self, source: np.ndarray, target: np.ndarray, opts: SwapOptions | None = None) -> SwapResult:
