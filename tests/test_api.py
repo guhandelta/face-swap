@@ -16,6 +16,7 @@ class FakeSwapper:
     ready = True
     available_restorers = []
     masks_available = {"face_parser": False, "occluder": False}
+    last_options = None
 
     def load(self):
         pass
@@ -24,6 +25,7 @@ class FakeSwapper:
         return [DetectedFace(0, [10, 10, 50, 50], 0.99, "F", 30, [0.0, 5.0, 0.0])]
 
     def swap(self, source, target, opts):
+        type(self).last_options = opts
         if opts.target_index > 0:
             raise SwapError("Target face index out of range (found 1).")
         if opts.restorer not in ("auto", "none", "codeformer", "gfpgan", "gpen_1024", "gpen_512", "restoreformer"):
@@ -77,6 +79,13 @@ def test_swap_returns_image_and_warnings(client):
     assert json.loads(r.headers["x-fastswap-warnings"]) == ["a hint"]
     out = cv2.imdecode(np.frombuffer(r.content, np.uint8), cv2.IMREAD_COLOR)
     assert out[20, 20].tolist() == [255, 255, 255] and out[60, 60].tolist() == [0, 0, 0]
+
+
+def test_default_swap_preserves_native_output(client):
+    r = client.post("/api/swap", files=files(), data={"consent": "true"})
+    assert r.status_code == 200
+    assert FakeSwapper.last_options.swap_resolution == 128
+    assert FakeSwapper.last_options.restorer == "none"
 
 
 def test_png_is_labelled_as_edited(client):
